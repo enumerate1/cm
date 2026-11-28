@@ -20,17 +20,28 @@ Browse, search and manage your Claude Code sessions from the terminal.
 ```bash
 # prebuilt (macOS Apple silicon; other builds in Releases, checksums in SHA256SUMS)
 mkdir -p ~/.local/bin
-curl -fsSL -o ~/.local/bin/cm-ui https://github.com/enumerate1/cm/releases/latest/download/cm-ui-darwin-arm64
-chmod +x ~/.local/bin/cm-ui
+curl -fsSL https://github.com/enumerate1/cm/releases/latest/download/cm-darwin-arm64.tar.gz | tar -xz -C ~/.local/bin
 
-# or with Go 1.26+
-go install github.com/enumerate1/cm/cmd/cm-ui@latest
-
-# or from source, with the cm CLI
-./install.sh && make build
+# or from source (needs Go 1.26+)
+./install.sh
 ```
 
-## cm ui
+Then run `cm`.
+
+## Uninstall
+
+```bash
+cm backup unschedule                                        # only if you scheduled backups
+rm -f ~/.local/bin/cm ~/.local/bin/cm-ui ~/.local/bin/claude-chat-export
+rm -rf ~/.claude-manager                                    # search index and theme choice
+```
+
+`~/.claude` is never touched. Your backups in `~/.claude-backups/` stay until you delete them.
+
+## cm
+
+`cm` (or `cm ui`) opens the terminal app.
+
 
 | Key | Does |
 |---|---|
@@ -52,7 +63,8 @@ Hidden extra: `t` cycles themes (modern, basalt, basalt-light, phosphor, ink, pa
 ## cm commands
 
 ```
-cm ui                   terminal app
+cm                      terminal app (same as cm ui)
+cm help                 all commands
 cm check                health check: processes, memory, load
 cm cleanup              kill orphan processes
 cm ps / cm kill         list or kill Claude processes

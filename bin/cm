@@ -1,12 +1,14 @@
 #!/usr/bin/env zsh
 
-case "${1:-help}" in
+# plain `cm` opens the terminal app
+case "${1:-ui}" in
   ui)
-    shift
-    # cm-ui is built by `make build` (bin/cm-ui) or installed next to cm in ~/.local/bin
-    CM_UI="${CM_UI:-$(command -v cm-ui || echo "$(dirname "$0")/cm-ui")}"
+    [ $# -gt 0 ] && shift
+    # the terminal app is a separate binary installed next to cm; users never call it directly
+    CM_UI="${CM_UI:-$(dirname "$0")/cm-ui}"
+    [ -x "$CM_UI" ] || CM_UI="$(command -v cm-ui || true)"
     if [ ! -x "$CM_UI" ]; then
-      echo "  cm-ui not found; run: make build (in the claude-manager repo)"
+      echo "  cm ui isn't installed; see https://github.com/enumerate1/cm#install"
       exit 1
     fi
     exec "$CM_UI" "$@"
@@ -194,10 +196,10 @@ PLISTEOF
     echo ""
     echo "  Claude Manager (cm)"
     echo ""
-    echo "  Usage: cm <command>"
+    echo "  Usage: cm [command]   (no command opens the terminal app)"
     echo ""
     echo "  Commands:"
-    echo "    ui          Browse every session in a terminal app (keys: ? for help)"
+    echo "    ui          Browse every session in a terminal app; plain cm does the same"
     echo "    check       Health check (processes, memory, load)"
     echo "    cleanup     Kill orphan processes (gopls, daemon, chroma)"
     echo "    export      Export conversations or memories (pdf/html/md)"

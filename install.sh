@@ -13,13 +13,20 @@ install_scripts() {
     cp "$SCRIPT_DIR/bin/claude-chat-export" "$BIN_DIR/claude-chat-export"
     chmod +x "$BIN_DIR/cm" "$BIN_DIR/claude-chat-export"
 
+    if command -v go >/dev/null 2>&1; then
+        (cd "$SCRIPT_DIR" && go build -o "$BIN_DIR/cm-ui" ./cmd/cm-ui)
+        echo "  Built cm ui"
+    else
+        echo "  cm ui needs Go 1.26+ to build from source, or use the release download in the README"
+    fi
+
     if ! echo "$PATH" | grep -q "$BIN_DIR"; then
         echo ""
         echo "  Add to your shell rc:"
         echo "    export PATH=\"\$HOME/.local/bin:\$PATH\""
     fi
 
-    echo "  Scripts installed to $BIN_DIR"
+    echo "  cm installed to $BIN_DIR"
 }
 
 load_local() {
@@ -57,7 +64,7 @@ case "${1:-}" in
         ;;
     *)
         echo ""
-        echo "  Installing cm scripts..."
+        echo "  Installing cm..."
         echo ""
         install_scripts
         if [ -f "$LOCAL" ]; then
