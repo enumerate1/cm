@@ -1,0 +1,4 @@
+{"type":"user","cwd":"/tmp/demo","timestamp":"2026-11-21T10:00:00.000Z","message":{"role":"user","content":"hello"}}
+{"type":"ai-title","aiTitle":"Generated title"}
+{"type":"custom-title","customTitle":"My own title"}
+{"type":"ai-title","aiTitle":"Later generated title"}

@@ -1,0 +1,219 @@
+#!/usr/bin/env zsh
+
+case "${1:-help}" in
+  ui)
+    shift
+    # cm-ui is built by `make build` (bin/cm-ui) or installed next to cm in ~/.local/bin
+    CM_UI="${CM_UI:-$(command -v cm-ui || echo "$(dirname "$0")/cm-ui")}"
+    if [ ! -x "$CM_UI" ]; then
+      echo "  cm-ui not found; run: make build (in the claude-manager repo)"
+      exit 1
+    fi
+    exec "$CM_UI" "$@"
+    ;;
+  check)
+    echo "=== Claude processes ==="
+    ps -Ao pid,pcpu,rss,comm | grep claude | grep -v grep
+    echo "=== Memory ==="
+    top -l 1 -s 0 | grep PhysMem
+    echo "=== Load ==="
+    uptime
+    ;;
+  cleanup)
+    killall gopls 2>/dev/null
+    pkill -f "worker-service.cjs --daemon" 2>/dev/null
+    pkill -f "chroma-mcp" 2>/dev/null
+    echo "Cleaned up orphan processes (gopls, daemon, chroma)"
+    ;;
+  export)
+    case "${2:-chat}" in
+      chat)
+        shift 2 2>/dev/null
+        claude-chat-export "$@"
+        ;;
+      --*)
+        shift 1 2>/dev/null
+        claude-chat-export "$@"
+        ;;
+      mem)
+        sqlite3 ~/.claude-mem/claude-mem.db "SELECT '## #' || id || ' - ' || title || char(10) || '**Type:** ' || type || char(10) || char(10) || narrative || char(10) || char(10) || '---' || char(10) FROM observations ORDER BY id DESC;" > ~/claude-mem-export.md
+        count=$(sqlite3 ~/.claude-mem/claude-mem.db "SELECT COUNT(*) FROM observations;")
+        echo "Exported $count observations to ~/claude-mem-export.md"
+        ;;
+      *)
+        echo "  Usage: cm export [chat|mem]"
+        echo "    chat  - Export conversation to markdown (default)"
+        echo "    mem   - Export claude-mem observations to markdown"
+        ;;
+    esac
+    ;;
+  prune)
+    claude-chat-export --prune
+    ;;
+  delete)
+    claude-chat-export --delete
+    ;;
+  backup)
+    BACKUP_DIR="${3:-${HOME}/.claude-backups}"
+    SRC="${HOME}/.claude/projects"
+    MEM_DB="${HOME}/.claude-mem/claude-mem.db"
+    PLANS_DIR="${HOME}/.claude/plans"
+    TODAY=$(date +%Y-%m-%d)
+    DEST="${BACKUP_DIR}/${TODAY}"
+
+    case "${2:-run}" in
+      run)
+        mkdir -p "$DEST"
+        rsync -a --include='*/' --include='*.jsonl' --exclude='*' \
+          --exclude='subagents/' --exclude='observer-sessions/' \
+          "$SRC/" "$DEST/projects/" 2>/dev/null
+        conv_count=$(find "$DEST/projects" -name '*.jsonl' 2>/dev/null | wc -l | tr -d ' ')
+
+        mem_info=""
+        if [ -f "$MEM_DB" ]; then
+          cp "$MEM_DB" "$DEST/claude-mem.db"
+          mem_size=$(du -h "$DEST/claude-mem.db" | cut -f1)
+          mem_info=" + claude-mem (${mem_size})"
+        fi
+
+        plan_info=""
+        if [ -d "$PLANS_DIR" ]; then
+          mkdir -p "$DEST/plans"
+          cp -r "$PLANS_DIR/." "$DEST/plans/"
+          plan_count=$(find "$DEST/plans" -type f 2>/dev/null | wc -l | tr -d ' ')
+          plan_info=" + ${plan_count} plans"
+        fi
+
+        echo "  Backed up $conv_count conversations${mem_info}${plan_info} → $DEST"
+
+        ls -dt "$BACKUP_DIR"/????-??-?? 2>/dev/null | tail -n +31 | xargs rm -rf 2>/dev/null
+        backup_total=$(du -sh "$BACKUP_DIR" | cut -f1)
+        echo "  Total backups: ${backup_total}"
+        ;;
+      schedule)
+        PLIST="$HOME/Library/LaunchAgents/com.cm.backup.plist"
+        cat > "$PLIST" <<PLISTEOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.cm.backup</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>${HOME}/.local/bin/cm</string>
+        <string>backup</string>
+        <string>run</string>
+        <string>${BACKUP_DIR}</string>
+    </array>
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Hour</key>
+        <integer>3</integer>
+        <key>Minute</key>
+        <integer>0</integer>
+    </dict>
+    <key>StandardOutPath</key>
+    <string>${BACKUP_DIR}/backup.log</string>
+    <key>StandardErrorPath</key>
+    <string>${BACKUP_DIR}/backup.log</string>
+</dict>
+</plist>
+PLISTEOF
+        mkdir -p "$BACKUP_DIR"
+        launchctl unload "$PLIST" 2>/dev/null
+        launchctl load "$PLIST"
+        echo "  Scheduled daily backup at 3:00 AM"
+        echo "  Plist: $PLIST"
+        echo "  Backups: $BACKUP_DIR (keeps last 30 days)"
+        echo "  Unschedule: cm backup unschedule"
+        ;;
+      unschedule)
+        PLIST="$HOME/Library/LaunchAgents/com.cm.backup.plist"
+        if [ -f "$PLIST" ]; then
+          launchctl unload "$PLIST" 2>/dev/null
+          rm "$PLIST"
+          echo "  Backup schedule removed."
+        else
+          echo "  No backup schedule found."
+        fi
+        ;;
+      status)
+        echo ""
+        if [ -d "$BACKUP_DIR" ]; then
+          backup_total=$(du -sh "$BACKUP_DIR" | cut -f1)
+          backup_count=$(ls -d "$BACKUP_DIR"/????-??-?? 2>/dev/null | wc -l | tr -d ' ')
+          latest=$(ls -dt "$BACKUP_DIR"/????-??-?? 2>/dev/null | head -1)
+          echo "  Backups: $backup_count days (${backup_total})"
+          [ -n "$latest" ] && echo "  Latest:  $(basename $latest)"
+        else
+          echo "  No backups yet."
+        fi
+        PLIST="$HOME/Library/LaunchAgents/com.cm.backup.plist"
+        if [ -f "$PLIST" ]; then
+          echo "  Schedule: daily at 3:00 AM"
+        else
+          echo "  Schedule: not configured"
+        fi
+        echo ""
+        ;;
+      *)
+        echo "  Usage: cm backup [run|schedule|unschedule|status] [path]"
+        echo "    run [path]       - Run backup now (default: ~/.claude-backups)"
+        echo "    schedule [path]  - Schedule daily backup at 3 AM"
+        echo "    unschedule       - Remove scheduled backup"
+        echo "    status [path]    - Show backup status"
+        ;;
+    esac
+    ;;
+  ps)
+    echo "=== All Claude-related processes ==="
+    ps -Ao pid,pcpu,pmem,rss,comm | grep -iE "claude|gopls|chroma|worker-service" | grep -v grep | sort -k4 -rn
+    total=$(ps -Ao rss,comm | grep -iE "claude|gopls|chroma|worker-service" | grep -v grep | awk '{s+=$1} END {printf "%.0f", s/1024}')
+    echo "=== Total: ${total}MB ==="
+    ;;
+  kill)
+    if [ -z "$2" ]; then
+      echo "  Usage: cm kill <pid|all>"
+      echo "    pid   - Kill specific process"
+      echo "    all   - Kill all Claude CLI processes"
+      return 2>/dev/null || exit
+    fi
+    if [ "$2" = "all" ]; then
+      echo "Killing all Claude CLI processes..."
+      pkill -f "\.local/bin/claude" 2>/dev/null
+      pkill -f "worker-service.cjs" 2>/dev/null
+      pkill -f "chroma-mcp" 2>/dev/null
+      killall gopls 2>/dev/null
+      echo "Done."
+    else
+      kill -9 "$2" && echo "Killed PID $2"
+    fi
+    ;;
+  help|*)
+    echo ""
+    echo "  Claude Manager (cm)"
+    echo ""
+    echo "  Usage: cm <command>"
+    echo ""
+    echo "  Commands:"
+    echo "    ui          Browse every session in a terminal app (keys: ? for help)"
+    echo "    check       Health check (processes, memory, load)"
+    echo "    cleanup     Kill orphan processes (gopls, daemon, chroma)"
+    echo "    export      Export conversations or memories (pdf/html/md)"
+    echo "      chat      - Export conversation (interactive picker)"
+    echo "      mem       - Export claude-mem observations to markdown"
+    echo "    delete      Browse and delete conversations (interactive picker)"
+    echo "    backup      Backup conversations and claude-mem database"
+    echo "      run [path]   - Run backup now (default: ~/.claude-backups)"
+    echo "      schedule     - Schedule daily at 3 AM (launchd)"
+    echo "      unschedule   - Remove schedule"
+    echo "      status       - Show backup info"
+    echo "    prune       Remove empty/useless conversation files"
+    echo "    ps          List all Claude-related processes with memory"
+    echo "    kill <pid>  Kill a specific process"
+    echo "    kill all    Kill all Claude processes"
+    echo "    help        Show this help"
+    echo ""
+    ;;
+esac

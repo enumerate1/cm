@@ -1,0 +1,725 @@
+#!/usr/bin/env python3
+"""Export Claude Code conversations to markdown, HTML, or PDF."""
+
+import json, os, sys, glob, subprocess, shutil, tty, termios
+from datetime import datetime
+
+# Claude Code names project folders after the path with / as -: /Users/me becomes -Users-me
+HOME_DIR = os.path.expanduser("~").replace("/", "-")
+
+
+def read_input(prompt):
+    """Read input with arrow key support. Always leaves cursor on a new line after returning."""
+    sys.stdout.write(prompt)
+    sys.stdout.flush()
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    try:
+        tty.setraw(fd)
+        ch = sys.stdin.read(1)
+        if ch == '\x03':
+            termios.tcsetattr(fd, termios.TCSADRAIN, old)
+            sys.stdout.write("\r\n")
+            sys.exit(0)
+        if ch == '\x1b':
+            ch2 = sys.stdin.read(1)
+            if ch2 == '[':
+                ch3 = sys.stdin.read(1)
+                termios.tcsetattr(fd, termios.TCSADRAIN, old)
+                sys.stdout.write("\r\n")
+                if ch3 == 'C': return 'n'
+                elif ch3 == 'D': return 'p'
+                return ''
+            termios.tcsetattr(fd, termios.TCSADRAIN, old)
+            sys.stdout.write("\r\n")
+            return ''
+        if ch.lower() in ('q', 'd', 'a', 'n', 'p'):
+            termios.tcsetattr(fd, termios.TCSADRAIN, old)
+            sys.stdout.write("\r\n")
+            return ch
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+        sys.stdout.write(ch)
+        rest = input()
+        return ch + rest
+    except EOFError:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+        sys.stdout.write("\r\n")
+        return 'q'
+
+PROJECTS_DIR = os.path.expanduser("~/.claude/projects")
+SKIP_DIRS = ["observer-sessions", "claude-mem"]
+
+HTML_TEMPLATE = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>{title}</title>
+<style>
+  * {{ margin: 0; padding: 0; box-sizing: border-box; }}
+  body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #1a1a2e; color: #e0e0e0; padding: 2rem; max-width: 900px; margin: 0 auto; line-height: 1.6; }}
+  h1 {{ color: #8b5cf6; margin-bottom: 0.5rem; font-size: 1.5rem; }}
+  .meta {{ color: #888; font-size: 0.85rem; margin-bottom: 2rem; }}
+  .msg {{ margin-bottom: 1.5rem; padding: 1rem 1.2rem; border-radius: 12px; overflow: hidden; }}
+  .user {{ background: #16213e; border-left: 3px solid #3b82f6; }}
+  .assistant {{ background: #1e1e30; border-left: 3px solid #8b5cf6; }}
+  .msg-header {{ font-size: 0.75rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 0.5rem; }}
+  .user .msg-header {{ color: #3b82f6; }}
+  .assistant .msg-header {{ color: #8b5cf6; }}
+  .msg-body {{ font-size: 0.95rem; }}
+  .msg-body p {{ margin-bottom: 0.8rem; }}
+  .msg-body pre {{ background: #0d1117; border-radius: 8px; padding: 1rem; overflow-x: auto; margin: 0.8rem 0; font-size: 0.85rem; }}
+  .msg-body code {{ background: #0d1117; padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.85rem; font-family: 'SF Mono', Monaco, 'Cascadia Code', monospace; }}
+  .msg-body pre code {{ background: none; padding: 0; }}
+  .msg-body table {{ border-collapse: collapse; width: 100%; margin: 0.8rem 0; font-size: 0.85rem; }}
+  .msg-body th, .msg-body td {{ border: 1px solid #333; padding: 0.5rem 0.8rem; text-align: left; }}
+  .msg-body th {{ background: #16213e; font-weight: 600; }}
+  .msg-body tr:nth-child(even) {{ background: rgba(255,255,255,0.03); }}
+  .msg-body h2, .msg-body h3 {{ color: #c4b5fd; margin: 1rem 0 0.5rem; }}
+  .msg-body ul, .msg-body ol {{ margin: 0.5rem 0 0.5rem 1.5rem; }}
+  .msg-body li {{ margin-bottom: 0.3rem; }}
+  .msg-body strong {{ color: #f0f0f0; }}
+  .msg-body blockquote {{ border-left: 3px solid #444; padding-left: 1rem; color: #aaa; margin: 0.8rem 0; }}
+  .msg-body a {{ color: #60a5fa; }}
+  .tool {{ color: #888; font-style: italic; font-size: 0.8rem; margin: 0.4rem 0; }}
+  hr {{ border: none; border-top: 1px solid #333; margin: 1rem 0; }}
+  @media print {{ body {{ background: #fff; color: #222; }} h1 {{ color: #5b21b6; }} .meta {{ color: #666; }} .msg {{ border-color: #ccc; background: #f8f8f8; }} .user {{ background: #f0f4ff; border-left-color: #2563eb; }} .assistant {{ background: #f5f3ff; border-left-color: #7c3aed; }} .user .msg-header {{ color: #2563eb; }} .assistant .msg-header {{ color: #7c3aed; }} .msg-body {{ color: #222; }} .msg-body strong {{ color: #111; }} .msg-body h2, .msg-body h3 {{ color: #5b21b6; }} .msg-body a {{ color: #2563eb; }} .msg-body blockquote {{ color: #555; border-left-color: #ccc; }} .msg-body pre {{ background: #f5f5f5; color: #222; border: 1px solid #ddd; border-radius: 6px; white-space: pre-wrap; word-wrap: break-word; max-width: 100%; }} .msg-body code {{ background: #f0f0f0; color: #c7254e; }} .msg-body pre code {{ color: #222; }} .msg-body th {{ background: #e8e8e8; color: #222; }} .msg-body th, .msg-body td {{ border-color: #ccc; color: #222; }} .tool {{ color: #666; }} hr {{ border-top-color: #ddd; }} }}
+</style>
+</head>
+<body>
+<h1>{title}</h1>
+<div class="meta">{meta}</div>
+{content}
+</body>
+</html>"""
+
+
+def find_sessions():
+    sessions = []
+    for jsonl in glob.glob(f"{PROJECTS_DIR}/**/*.jsonl", recursive=True):
+        if any(skip in jsonl for skip in SKIP_DIRS):
+            continue
+        stat = os.stat(jsonl)
+        size_kb = stat.st_size / 1024
+        if size_kb < 3:
+            continue
+        mtime = datetime.fromtimestamp(stat.st_mtime)
+        project = os.path.basename(os.path.dirname(jsonl))
+        preview = ""
+        slug = ""
+        try:
+            with open(jsonl) as f:
+                for line in f:
+                    try:
+                        msg = json.loads(line)
+                    except:
+                        continue
+                    mtype = msg.get("type", "")
+                    if mtype == "user" and not slug:
+                        slug = msg.get("slug", "")
+                    if mtype == "user":
+                        content = msg.get("message", {}).get("content", "")
+                        if isinstance(content, list):
+                            for c in content:
+                                if isinstance(c, dict) and c.get("type") == "text":
+                                    text = c["text"].strip()
+                                    if not text or text.startswith("<"):
+                                        continue
+                                    preview = text.replace("\n", " ")[:80]
+                                    break
+                        elif isinstance(content, str):
+                            text = content.strip()
+                            if text and not text.startswith("<"):
+                                preview = text.replace("\n", " ")[:80]
+                    if preview:
+                        break
+        except:
+            pass
+        display_project = project.replace(HOME_DIR + "-", "").replace(HOME_DIR, "~")
+        if not display_project or display_project == "~":
+            display_project = "home"
+        sessions.append((jsonl, mtime, size_kb, preview, display_project, slug))
+    sessions.sort(key=lambda x: x[1], reverse=True)
+    return sessions
+
+
+def md_to_html_simple(text):
+    import re
+    lines = text.split("\n")
+    html_parts = []
+    in_code_block = False
+    in_table = False
+    in_list = False
+    table_rows = []
+    list_items = []
+
+    for line in lines:
+        # Code blocks
+        if line.startswith("```"):
+            if in_code_block:
+                in_code_block = False
+                html_parts.append("</code></pre>")
+            else:
+                in_code_block = True
+                lang = line[3:].strip()
+                html_parts.append(f'<pre><code class="{lang}">')
+            continue
+        if in_code_block:
+            html_parts.append(line.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
+            continue
+
+        # Tables
+        if "|" in line and line.strip().startswith("|"):
+            cells = [c.strip() for c in line.strip().strip("|").split("|")]
+            if all(set(c.strip()) <= {"-", ":"} for c in cells):
+                continue  # separator row
+            if not in_table:
+                in_table = True
+                table_rows = []
+            table_rows.append(cells)
+            continue
+        elif in_table:
+            in_table = False
+            html_parts.append("<table>")
+            for ri, row in enumerate(table_rows):
+                tag = "th" if ri == 0 else "td"
+                html_parts.append("<tr>" + "".join(f"<{tag}>{c}</{tag}>" for c in row) + "</tr>")
+            html_parts.append("</table>")
+
+        # Lists
+        stripped = line.strip()
+        if re.match(r"^[-*]\s", stripped) or re.match(r"^\d+\.\s", stripped):
+            if not in_list:
+                in_list = True
+                list_items = []
+            content = re.sub(r"^[-*]\s|^\d+\.\s", "", stripped)
+            list_items.append(content)
+            continue
+        elif in_list:
+            in_list = False
+            html_parts.append("<ul>" + "".join(f"<li>{apply_inline(i)}</li>" for i in list_items) + "</ul>")
+
+        # Headers
+        if line.startswith("### "):
+            html_parts.append(f"<h3>{line[4:]}</h3>")
+        elif line.startswith("## "):
+            html_parts.append(f"<h2>{line[3:]}</h2>")
+        elif line.startswith("# "):
+            html_parts.append(f"<h1>{line[2:]}</h1>")
+        elif line.strip() == "---":
+            html_parts.append("<hr>")
+        elif line.strip() == "":
+            html_parts.append("")
+        else:
+            html_parts.append(f"<p>{apply_inline(line)}</p>")
+
+    # Flush pending
+    if in_table and table_rows:
+        html_parts.append("<table>")
+        for ri, row in enumerate(table_rows):
+            tag = "th" if ri == 0 else "td"
+            html_parts.append("<tr>" + "".join(f"<{tag}>{c}</{tag}>" for c in row) + "</tr>")
+        html_parts.append("</table>")
+    if in_list and list_items:
+        html_parts.append("<ul>" + "".join(f"<li>{apply_inline(i)}</li>" for i in list_items) + "</ul>")
+    if in_code_block:
+        html_parts.append("</code></pre>")
+
+    return "\n".join(html_parts)
+
+
+def apply_inline(text):
+    import re
+    text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    text = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", text)
+    text = re.sub(r"\*(.+?)\*", r"<em>\1</em>", text)
+    text = re.sub(r"`(.+?)`", r"<code>\1</code>", text)
+    text = re.sub(r"\[(.+?)\]\((.+?)\)", r'<a href="\2">\1</a>', text)
+    return text
+
+
+def parse_messages(jsonl_path):
+    messages = []
+    with open(jsonl_path) as f:
+        for line in f:
+            try:
+                msg = json.loads(line)
+            except:
+                continue
+            mtype = msg.get("type", "")
+
+            if mtype == "user":
+                content = msg.get("message", {}).get("content", "")
+                text_parts = []
+                if isinstance(content, list):
+                    for c in content:
+                        if isinstance(c, dict) and c.get("type") == "text":
+                            t = c["text"].strip()
+                            if t and not t.startswith("<system-reminder>") and not t.startswith("<local-command"):
+                                text_parts.append(t)
+                elif isinstance(content, str):
+                    t = content.strip()
+                    if t and not t.startswith("<"):
+                        text_parts.append(t)
+                if text_parts:
+                    messages.append(("user", "\n\n".join(text_parts)))
+
+            elif mtype == "assistant":
+                content = msg.get("message", {}).get("content", "")
+                text_parts = []
+                if isinstance(content, list):
+                    for c in content:
+                        if isinstance(c, dict) and c.get("type") == "text":
+                            text_parts.append(c["text"])
+                        elif isinstance(c, dict) and c.get("type") == "tool_use":
+                            tool = c.get("name", "unknown")
+                            inp = c.get("input", {})
+                            if tool == "Bash":
+                                cmd = inp.get("command", "")
+                                if cmd:
+                                    text_parts.append(f"```bash\n$ {cmd}\n```")
+                            elif tool in ("Read", "Write", "Edit"):
+                                fp = inp.get("file_path", "")
+                                if fp:
+                                    text_parts.append(f"*[{tool}: `{fp}`]*")
+                elif isinstance(content, str):
+                    text_parts.append(content)
+                if text_parts:
+                    messages.append(("assistant", "\n\n".join(text_parts)))
+    return messages
+
+
+def export_md(messages, output_path):
+    with open(output_path, "w") as out:
+        out.write(f"# Claude Conversation Export\n\n")
+        out.write(f"**Exported:** {datetime.now().strftime('%Y-%m-%d %H:%M')}\n\n---\n\n")
+        for role, text in messages:
+            header = "User" if role == "user" else "Claude"
+            out.write(f"## {header}\n\n{text}\n\n---\n\n")
+    print(f"  Exported {len(messages)} messages to {output_path}")
+
+
+def export_html(messages, output_path, title="Claude Conversation", quiet=False):
+    content_parts = []
+    for role, text in messages:
+        header = "You" if role == "user" else "Claude"
+        css_class = role if role == "user" else "assistant"
+        body_html = md_to_html_simple(text)
+        content_parts.append(
+            f'<div class="msg {css_class}">'
+            f'<div class="msg-header">{header}</div>'
+            f'<div class="msg-body">{body_html}</div>'
+            f'</div>'
+        )
+
+    meta = f"Exported {datetime.now().strftime('%Y-%m-%d %H:%M')} &middot; {len(messages)} messages"
+    html = HTML_TEMPLATE.format(title=title, meta=meta, content="\n".join(content_parts))
+
+    with open(output_path, "w") as f:
+        f.write(html)
+    if not quiet:
+        print(f"  Exported {len(messages)} messages to {output_path}")
+        subprocess.run(["open", output_path])
+
+
+def export_pdf(messages, output_path, title="Claude Conversation"):
+    html_tmp = output_path.replace(".pdf", ".tmp.html")
+    export_html(messages, html_tmp, title, quiet=True)
+
+    # Try different PDF converters
+    converters = [
+        ["weasyprint", html_tmp, output_path],
+        ["wkhtmltopdf", "--enable-local-file-access", "--quiet", html_tmp, output_path],
+    ]
+
+    converted = False
+    for cmd in converters:
+        if shutil.which(cmd[0]):
+            try:
+                subprocess.run(cmd, check=True, capture_output=True)
+                converted = True
+                break
+            except subprocess.CalledProcessError:
+                continue
+
+    if not converted:
+        html_path = output_path.replace(".pdf", ".html")
+        os.rename(html_tmp, html_path)
+        print(f"  No PDF converter found. Exported as HTML instead.")
+        print(f"  → {html_path}")
+        print(f"  Install one: brew install weasyprint")
+        subprocess.run(["open", html_path])
+        return
+
+    os.remove(html_tmp)
+    print(f"  Exported {len(messages)} messages to {output_path}")
+    subprocess.run(["open", output_path])
+
+
+def do_export(jsonl_path, fmt, preview_text=""):
+    messages = parse_messages(jsonl_path)
+    title = preview_text[:60] if preview_text else "Claude Conversation"
+    ts = datetime.now().strftime("%Y%m%d-%H%M")
+
+    if fmt == "md":
+        output = os.path.expanduser(f"~/claude-chat-{ts}.md")
+        export_md(messages, output)
+    elif fmt == "html":
+        output = os.path.expanduser(f"~/claude-chat-{ts}.html")
+        export_html(messages, output, title)
+    elif fmt == "pdf":
+        output = os.path.expanduser(f"~/claude-chat-{ts}.pdf")
+        export_pdf(messages, output, title)
+
+
+def ask_format():
+    print("  Format: [1] pdf  [2] html  [3] md  (default: pdf): ", end="")
+    choice = input().strip()
+    if choice in ("2", "html"):
+        return "html"
+    elif choice in ("3", "md"):
+        return "md"
+    return "pdf"
+
+
+def prune_sessions():
+    all_jsonl = glob.glob(f"{PROJECTS_DIR}/**/*.jsonl", recursive=True)
+    useless = []
+
+    for jsonl in all_jsonl:
+        stat = os.stat(jsonl)
+        size_kb = stat.st_size / 1024
+        mtime = datetime.fromtimestamp(stat.st_mtime)
+        project = os.path.basename(os.path.dirname(jsonl))
+        display = project.replace(HOME_DIR + "-", "").replace(HOME_DIR, "home")
+
+        reason = None
+        is_subagent = "/subagents/" in jsonl
+        is_observer = "observer-sessions" in jsonl
+
+        if is_subagent:
+            reason = "subagent"
+        elif is_observer:
+            reason = "observer"
+        else:
+            user_msgs = 0
+            assistant_msgs = 0
+            real_user_text = 0
+            try:
+                with open(jsonl) as f:
+                    for line in f:
+                        try:
+                            msg = json.loads(line)
+                        except:
+                            continue
+                        mtype = msg.get("type", "")
+                        if mtype == "user":
+                            user_msgs += 1
+                            content = msg.get("message", {}).get("content", "")
+                            if isinstance(content, list):
+                                for c in content:
+                                    if isinstance(c, dict) and c.get("type") == "text":
+                                        t = c.get("text", "").strip()
+                                        if t and not t.startswith("<"):
+                                            real_user_text += 1
+                            elif isinstance(content, str):
+                                t = content.strip()
+                                if t and not t.startswith("<"):
+                                    real_user_text += 1
+                        elif mtype == "assistant":
+                            assistant_msgs += 1
+            except:
+                pass
+
+            if user_msgs == 0 and assistant_msgs == 0:
+                reason = "empty"
+            elif real_user_text == 0:
+                reason = "system-only"
+            elif real_user_text == 1 and assistant_msgs == 0:
+                reason = "aborted"
+
+        if reason:
+            useless.append((jsonl, mtime, size_kb, display, reason))
+
+    if not useless:
+        print("  No useless conversations found.")
+        return
+
+    by_reason = {}
+    for path, mtime, size, project, reason in useless:
+        by_reason.setdefault(reason, []).append((path, mtime, size, project))
+
+    total_kb = sum(s for _, _, s, _, _ in useless)
+    total_mb = total_kb / 1024
+
+    print(f"\n  Found {len(useless)} useless conversations ({total_mb:.1f}MB):\n")
+    for reason, items in sorted(by_reason.items()):
+        reason_kb = sum(s for _, _, s, _ in items)
+        print(f"    {reason:12}  {len(items):4} files  ({reason_kb/1024:.1f}MB)")
+    print()
+
+    for reason, items in sorted(by_reason.items()):
+        print(f"  [{reason}]")
+        for path, mtime, size, project in items[:3]:
+            print(f"    {mtime.strftime('%m-%d %H:%M')}  {size:5.0f}KB  [{project}]")
+        if len(items) > 3:
+            print(f"    ... and {len(items) - 3} more")
+        print()
+
+    print(f"  Delete all {len(useless)} sessions ({total_mb:.1f}MB)? [y/N]: ", end="")
+    if input().strip().lower() == "y":
+        deleted = 0
+        for path, _, _, _, _ in useless:
+            try:
+                os.remove(path)
+                deleted += 1
+                session_dir = path.replace(".jsonl", "")
+                if os.path.isdir(session_dir):
+                    shutil.rmtree(session_dir, ignore_errors=True)
+            except:
+                pass
+        print(f"  Deleted {deleted} conversations ({total_mb:.1f}MB freed).")
+    else:
+        print("  Cancelled.")
+
+
+def parse_selection(sel, total):
+    """Parse selection like '3', '1,4,7', or '2-5' into list of 0-based indices."""
+    indices = set()
+    for part in sel.split(","):
+        part = part.strip()
+        if "-" in part:
+            try:
+                a, b = part.split("-", 1)
+                for i in range(int(a), int(b) + 1):
+                    if 1 <= i <= total:
+                        indices.add(i - 1)
+            except:
+                return []
+        else:
+            try:
+                i = int(part)
+                if 1 <= i <= total:
+                    indices.add(i - 1)
+            except:
+                return []
+    return sorted(indices)
+
+
+def main():
+    global PROJECTS_DIR
+
+    if "--from" in sys.argv:
+        idx = sys.argv.index("--from")
+        if idx + 1 < len(sys.argv):
+            custom_path = sys.argv[idx + 1]
+            if os.path.isdir(os.path.join(custom_path, "projects")):
+                PROJECTS_DIR = os.path.join(custom_path, "projects")
+            else:
+                PROJECTS_DIR = custom_path
+            sys.argv.pop(idx)
+            sys.argv.pop(idx)
+            print(f"  Reading from: {PROJECTS_DIR}\n")
+
+    sessions = find_sessions()
+
+    if not sessions:
+        print("No conversations found.")
+        sys.exit(1)
+
+    if len(sys.argv) > 1 and sys.argv[1] == "--prune":
+        prune_sessions()
+        return
+
+    if len(sys.argv) > 1 and sys.argv[1] == "--delete":
+        delete_mode = True
+    else:
+        delete_mode = False
+
+    if len(sys.argv) > 1 and sys.argv[1] == "--latest":
+        fmt = sys.argv[2] if len(sys.argv) > 2 else "pdf"
+        do_export(sessions[0][0], fmt, sessions[0][3])
+        return
+
+    project_filter = None
+    if len(sys.argv) > 2 and sys.argv[1] == "--project":
+        project_filter = sys.argv[2].lower()
+        sessions = [s for s in sessions if project_filter in s[4].lower()]
+        if not sessions:
+            print(f"  No conversations found for project '{project_filter}'")
+            sys.exit(1)
+
+    if len(sys.argv) > 1 and sys.argv[1] == "--projects":
+        projects = {}
+        for _, mtime, _, _, project, _ in sessions:
+            if project not in projects:
+                projects[project] = {"count": 0, "latest": mtime}
+            projects[project]["count"] += 1
+            if mtime > projects[project]["latest"]:
+                projects[project]["latest"] = mtime
+        print("\n  Projects\n")
+        for proj, info in sorted(projects.items(), key=lambda x: x[1]["latest"], reverse=True):
+            print(f"    {proj:40} {info['count']:3} conversations  (latest: {info['latest'].strftime('%m-%d %H:%M')})")
+        print(f"\n  Use: claude-chat-export --project <name>")
+        return
+
+    filtered_label = f" [{project_filter}]" if project_filter else ""
+    mode_label = " [DELETE MODE]" if delete_mode else ""
+    header = f"  Claude Conversations{filtered_label}{mode_label}  ({len(sessions)} total)"
+
+    page_size = 20
+    page = 0
+    message = ""
+    prev_lines = 0
+    try:
+      while True:
+        lines = []
+        lines.append("")
+        lines.append(header)
+        lines.append("")
+        start = page * page_size
+        end = min(start + page_size, len(sessions))
+        for i, (path, mtime, size, preview, project, slug) in enumerate(sessions[start:end], start=start):
+            date_str = mtime.strftime("%m-%d %H:%M")
+            size_str = f"{size:.0f}KB" if size < 1024 else f"{size/1024:.1f}MB"
+            display = preview[:50] if preview else "?"
+            lines.append(f"  {i+1:3}) {date_str}  {size_str:>7}  [{project:20}]  {display}")
+
+        has_more = end < len(sessions)
+        total_pages = (len(sessions) + page_size - 1) // page_size
+        nav = f"  pg {page+1}/{total_pages}"
+        if page > 0:
+            nav += "  ←prev"
+        if has_more:
+            nav += "  →next"
+        extras = ["'d' delete", "'a' all", "'q' quit"]
+
+        lines.append("")
+        lines.append(f"{nav}  |  {', '.join(extras)}")
+        if message:
+            lines.append(f"  {message}")
+            message = ""
+
+        if prev_lines > 0:
+            sys.stdout.write(f"\033[{prev_lines}A\033[J")
+        for line in lines:
+            sys.stdout.write(f"{line}\n")
+        sys.stdout.flush()
+
+        prompt_str = f"  Select (1-{end}): "
+        choice = read_input(prompt_str).strip()
+        prev_lines = len(lines) + 1
+
+        if choice.lower() == "q":
+            return
+        elif choice.lower() == "n" and has_more:
+            page += 1
+            continue
+        elif choice.lower() == "p" and page > 0:
+            page -= 1
+            continue
+        elif choice.lower() == "a":
+            fmt = ask_format()
+            ts = datetime.now().strftime("%Y%m%d-%H%M")
+            if fmt == "md":
+                output = os.path.expanduser(f"~/claude-chat-all-{ts}.md")
+                with open(output, "w") as out:
+                    out.write(f"# All Claude Conversations\n\n**Exported:** {datetime.now().strftime('%Y-%m-%d %H:%M')}\n\n")
+                for path, mtime, size, preview, project, slug in sessions:
+                    with open(output, "a") as out:
+                        out.write(f"\n# {project} ({mtime.strftime('%Y-%m-%d %H:%M')})\n\n---\n\n")
+                    messages = parse_messages(path)
+                    with open(output, "a") as out:
+                        for role, text in messages:
+                            header = "User" if role == "user" else "Claude"
+                            out.write(f"## {header}\n\n{text}\n\n---\n\n")
+                print(f"\n  All {len(sessions)} conversations exported to {output}")
+            else:
+                all_messages = []
+                for path, mtime, size, preview, project, slug in sessions:
+                    all_messages.append(("assistant", f"---\n\n# {project} ({mtime.strftime('%Y-%m-%d %H:%M')})\n\n---"))
+                    all_messages.extend(parse_messages(path))
+                output = os.path.expanduser(f"~/claude-chat-all-{ts}.{fmt}")
+                if fmt == "html":
+                    export_html(all_messages, output, "All Claude Conversations")
+                else:
+                    export_pdf(all_messages, output, "All Claude Conversations")
+            return
+        elif choice.lower() == "d":
+            print(f"\n  Enter number(s) to delete (e.g. 3 or 1,4,7 or 2-5): ", end="")
+            sel = input().strip()
+            indices = parse_selection(sel, len(sessions))
+            if not indices:
+                message = "Invalid selection."
+                continue
+            print(f"\n  Will delete {len(indices)} conversation(s):\n")
+            for idx in indices:
+                path, mtime, size, preview, project, slug = sessions[idx]
+                print(f"    {idx+1}) {mtime.strftime('%m-%d %H:%M')}  [{project}]  {preview[:50] if preview else '?'}")
+            print(f"\n  Confirm delete? [y/N]: ", end="")
+            if input().strip().lower() == "y":
+                deleted = 0
+                for idx in sorted(indices, reverse=True):
+                    path = sessions[idx][0]
+                    try:
+                        os.remove(path)
+                        session_dir = path.replace(".jsonl", "")
+                        if os.path.isdir(session_dir):
+                            shutil.rmtree(session_dir, ignore_errors=True)
+                        deleted += 1
+                        sessions.pop(idx)
+                    except:
+                        pass
+                message = f"Deleted {deleted} conversation(s)."
+            else:
+                message = "Cancelled."
+            continue
+        else:
+            if delete_mode:
+                indices = parse_selection(choice, len(sessions))
+                if not indices:
+                    message = "Invalid selection."
+                    continue
+                print(f"\n  Will delete {len(indices)} conversation(s):\n")
+                for idx in indices:
+                    path, mtime, size, preview, project, slug = sessions[idx]
+                    print(f"    {idx+1}) {mtime.strftime('%m-%d %H:%M')}  [{project}]  {preview[:50] if preview else '?'}")
+                print(f"\n  Confirm delete? [y/N]: ", end="")
+                if input().strip().lower() == "y":
+                    deleted = 0
+                    for idx in sorted(indices, reverse=True):
+                        path = sessions[idx][0]
+                        try:
+                            os.remove(path)
+                            session_dir = path.replace(".jsonl", "")
+                            if os.path.isdir(session_dir):
+                                shutil.rmtree(session_dir, ignore_errors=True)
+                            deleted += 1
+                            sessions.pop(idx)
+                        except:
+                            pass
+                    message = f"Deleted {deleted} conversation(s)."
+                else:
+                    message = "Cancelled."
+                continue
+            try:
+                idx = int(choice) - 1
+                if 0 <= idx < len(sessions):
+                    fmt = ask_format()
+                    do_export(sessions[idx][0], fmt, sessions[idx][3])
+                else:
+                    message = "Invalid selection."
+                    continue
+            except ValueError:
+                message = "Invalid input."
+                continue
+            return
+    finally:
+        pass
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (KeyboardInterrupt, SystemExit):
+        print()

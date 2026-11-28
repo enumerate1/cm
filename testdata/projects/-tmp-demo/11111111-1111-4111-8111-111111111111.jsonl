@@ -1,0 +1,13 @@
+{"type":"file-history-snapshot","messageId":"m0","snapshot":{"trackedFileBackups":{}},"isSnapshotUpdate":false}
+{"type":"user","isMeta":true,"cwd":"/tmp/demo","timestamp":"2026-11-20T09:00:00.000Z","message":{"role":"user","content":[{"type":"text","text":"Base directory for this skill: /x"}]}}
+{"type":"user","cwd":"/tmp/demo","gitBranch":"main","version":"2.1.330","timestamp":"2026-11-20T09:00:01.000Z","message":{"role":"user","content":"fix the parser"}}
+{"type":"permission-mode","permissionMode":"auto"}
+{"type":"assistant","timestamp":"2026-11-20T09:00:05.000Z","message":{"role":"assistant","usage":{"input_tokens":10,"output_tokens":20,"cache_read_input_tokens":100,"cache_creation_input_tokens":5},"content":[{"type":"thinking","thinking":"check the tail"},{"type":"text","text":"Looking at it."},{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"go test ./...\nsecond line"}}]}}
+{"type":"user","timestamp":"2026-11-20T09:00:09.000Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","is_error":true,"content":"exit 1"}]}}
+{"type":"assistant","timestamp":"2026-11-20T09:00:12.000Z","message":{"role":"assistant","usage":{"input_tokens":1,"output_tokens":2},"content":[{"type":"tool_use","id":"t2","name":"Edit","input":{"file_path":"/tmp/demo/parse.go","old_string":"a\nb","new_string":"a\nc\nd"}}]}}
+{"type":"user","timestamp":"2026-11-20T09:00:13.000Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t2","content":[{"type":"text","text":"ok"}]}]}}
+{"type":"user","timestamp":"2026-11-20T09:00:14.000Z","message":{"role":"user","content":"<command-name>/model</command-name>"}}
+{"type":"user","timestamp":"2026-11-20T09:00:15.000Z","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}
+{"type":"ai-title","aiTitle":"Parser tail fix"}
+{"type":"user","mess
+{"type":"assistant","gitBranch":"fix/parser","version":"2.1.332","timestamp":"2026-11-20T09:01:00.000Z","message":{"role":"assistant","content":[{"type":"text","text":"Done."}]}}
